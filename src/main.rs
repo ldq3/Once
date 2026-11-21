@@ -4,6 +4,7 @@ use std::io::prelude::*;
 use anyhow::{Context, Result};
 use structopt::StructOpt;
 
+mod install;
 mod local;
 mod remote;
 
@@ -27,6 +28,9 @@ enum Once {
         programs: Vec<String>,
     },
     Install {
+        programs: Vec<String>,
+    },
+    Update {
         programs: Vec<String>,
     },
     Immigrate {
@@ -55,7 +59,8 @@ fn main() {
         Once::Check { programs } => local::check(&programs),
         Once::Link { programs } => local::link(&programs),
         Once::Unlink { programs } => local::unlink(&programs),
-        Once::Install { programs } => local::install(&programs),
+        Once::Install { programs } => install::install(&programs),
+        Once::Update { programs } => install::update(&programs),
         Once::Immigrate { programs } => local::migrate(&programs),
         Once::Search { programs } => remote::search(&programs),
         Once::Import { programs } => remote::import_remote(&programs),

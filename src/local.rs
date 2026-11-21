@@ -46,6 +46,10 @@ Write-Host "Hello Once!"
 [windows.links]
 original = 'link'
 
+[windows.install]
+package = ''
+dependencies = []
+
 [linux]
 commands = '''
 echo "Hello Once!"
@@ -53,6 +57,10 @@ echo "Hello Once!"
 
 [linux.links]
 original = 'link'
+
+[linux.install]
+package = ''
+dependencies = []
 """
 "#;
 
@@ -265,11 +273,6 @@ pub fn unlink(programs: &[String]) -> Result<()> {
         }
     }
 
-    Ok(())
-}
-
-pub fn install(programs: &[String]) -> Result<()> {
-    println!("This is install! I receive {:?}", programs);
     Ok(())
 }
 
