@@ -1,6 +1,7 @@
 use std::{env, fs};
 use std::path::PathBuf;
 use std::io::prelude::*;
+use anyhow::{Context, Result};
 use structopt::StructOpt;
 
 mod local;
@@ -48,7 +49,7 @@ fn main() {
     let opt = Once::from_args();
     log::debug!("command: {:?}", opt);
 
-    match opt {
+    let result = match opt {
         Once::Init { root } => local::init(root),
         Once::New { programs } => local::new(&programs),
         Once::Check { programs } => local::check(&programs),
@@ -59,23 +60,30 @@ fn main() {
         Once::Search { programs } => remote::search(&programs),
         Once::Import { programs } => remote::import_remote(&programs),
     };
+
+    if let Err(err) = result {
+        eprintln!("error: {:#}", err);
+        std::process::exit(1);
+    }
 }
 
-fn get_config_path() -> PathBuf {
-    let home_path = dirs::home_dir().unwrap();
-    let mut config_path = home_path.clone();
+fn get_config_path() -> Result<PathBuf> {
+    let home_path = dirs::home_dir().context("无法获取用户主目录")?;
+    let mut config_path = home_path;
     config_path.push(".config");
     config_path.push("once");
 
-    config_path
+    Ok(config_path)
 }
 
-fn get_root_path() -> PathBuf {
-    let config_path = get_config_path();
+fn get_root_path() -> Result<PathBuf> {
+    let config_path = get_config_path()?;
 
-    let mut file = fs::File::open(&config_path).expect("couldn't open config file: ~/.config/once");
+    let mut file = fs::File::open(&config_path)
+        .with_context(|| format!("无法打开配置文件 {}", config_path.display()))?;
     let mut s = String::new();
-    file.read_to_string(&mut s).unwrap();
+    file.read_to_string(&mut s)
+        .with_context(|| format!("无法读取配置文件 {}", config_path.display()))?;
 
-    s.into()
+    Ok(s.into())
 }
