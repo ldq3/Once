@@ -1,275 +1,95 @@
-use std::collections::HashMap;
+//! 激活安装：依赖解析、下载配置、install.sh、同步。
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 use anyhow::{bail, Context, Result};
-use serde::Deserialize;
 
-use crate::get_root_path;
+use crate::config;
+use crate::download;
+use crate::info::Info;
+use crate::resolve;
+use crate::sync;
+use crate::version::VersionDir;
 
-/// once.toml 中 [<os>.install] 段
-#[derive(Deserialize)]
-struct InstallConfig {
-    package: String,
-    #[serde(default)]
-    dependencies: Vec<String>,
-}
+const INFO_TEMPLATE: &str = r#"dependence = []
+remote = "https://github.com/"
+bin = []
 
-/// once.toml 顶层结构（本模块只关心 install 段）
-#[derive(Deserialize, Default)]
-#[allow(dead_code)]
-struct OnceToml {
-    #[serde(default)]
-    windows: OsSection,
-    #[serde(default)]
-    linux: OsSection,
-}
+[path]
+"#;
 
-#[derive(Deserialize, Default)]
-struct OsSection {
-    #[serde(default)]
-    install: Option<InstallConfig>,
-}
+const INSTALL_TEMPLATE: &str = "#!/bin/sh\nset -e\n# 在此将工具安装到 soft/ 目录\n";
 
-/// 读取某程序的安装配置（package + dependencies），未配置时返回 None。
-fn load_install_config(root: &Path, program: &str) -> Result<Option<InstallConfig>> {
-    let mut path = root.to_path_buf();
-    path.push(program);
-    path.push("once.toml");
-
-    let contents = fs::read_to_string(&path)
-        .with_context(|| format!("无法读取 {}", path.display()))?;
-
-    #[cfg(target_os = "windows")]
-    let contents = contents.replace("\r\n", "\n");
-
-    let value: OnceToml = toml::from_str(&contents)
-        .with_context(|| format!("解析 {} 失败", path.display()))?;
-
-    #[cfg(target_os = "windows")]
-    let install = value.windows.install;
-
-    #[cfg(target_os = "linux")]
-    let install = value.linux.install;
-
-    Ok(install)
-}
-
-/// 依赖解析（纯函数）：对 root 做 DFS 拓扑排序，返回「被依赖者在前」的安装顺序。
-/// 检测到循环依赖时返回错误。
-pub fn resolve_dependencies(
-    root: &str,
-    deps_map: &HashMap<String, Vec<String>>,
-) -> Result<Vec<String>> {
-    let mut state: HashMap<String, u8> = HashMap::new();
-    let mut order: Vec<String> = Vec::new();
-    dfs(root, deps_map, &mut state, &mut order)?;
-    Ok(order)
-}
-
-fn dfs(
-    node: &str,
-    deps_map: &HashMap<String, Vec<String>>,
-    state: &mut HashMap<String, u8>,
-    order: &mut Vec<String>,
-) -> Result<()> {
-    match state.get(node).copied() {
-        Some(1) => bail!("检测到循环依赖：{}", node),
-        Some(2) => return Ok(()),
-        _ => {}
+/// 激活安装：解析依赖并逐项「拉配置 + 跑 install.sh + 同步」。
+pub fn run(programs: &[String]) -> Result<()> {
+    let cfg = config::load()?;
+    let tools = cfg.active_tools(programs);
+    if tools.is_empty() {
+        bail!("没有要安装的工具：请传入工具名或在 once.toml 中配置 tools");
     }
 
-    state.insert(node.to_string(), 1);
-
-    if let Some(deps) = deps_map.get(node) {
-        for dep in deps {
-            dfs(dep, deps_map, state, order)?;
+    for tool in &tools {
+        let order = resolve::resolve(&cfg.dir, tool.name(), tool.version(), &mut |t| resolve::confirm_stdin(t))?;
+        for r in &order {
+            install_one(&cfg.dir, &r.name, &r.version_dir)?;
         }
     }
-
-    state.insert(node.to_string(), 2);
-    order.push(node.to_string());
     Ok(())
 }
 
-/// 递归收集某程序及其全部依赖的「程序名 -> 依赖列表」映射。
-fn build_deps_map(root: &Path, program: &str) -> Result<HashMap<String, Vec<String>>> {
-    let mut map = HashMap::new();
-    let mut stack = vec![program.to_string()];
+/// 安装单个工具的某个版本目录：拉配置 + 跑 install.sh + 同步 [path]。
+fn install_one(root: &Path, name: &str, version_dir: &VersionDir) -> Result<()> {
+    let dir = root.join(name).join(version_dir.dir_name());
+    let info = Info::load_optional(&dir.join("info.toml"))?;
 
-    while let Some(current) = stack.pop() {
-        if map.contains_key(&current) {
-            continue;
+    // 1. 下载配置到 conf/
+    if let Some(remote) = &info.remote {
+        if !remote.is_empty() {
+            let conf = dir.join("conf");
+            println!("拉取 {name} 的配置：{remote} -> {}", conf.display());
+            download::pull_config(remote, &conf)?;
         }
-
-        let config = load_install_config(root, &current)?;
-        let deps = config
-            .as_ref()
-            .map(|c| c.dependencies.clone())
-            .unwrap_or_default();
-
-        for dep in &deps {
-            stack.push(dep.clone());
-        }
-
-        map.insert(current, deps);
     }
 
-    Ok(map)
-}
+    // 2. 运行 install.sh（把工具装进 soft/）
+    fs::create_dir_all(dir.join("soft"))
+        .with_context(|| format!("无法创建 soft 目录 {}", dir.join("soft").display()))?;
 
-/// 下载并安装单个包。
-fn download(package: &str) -> Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        let status = Command::new("winget")
-            .args([
-                "install",
-                "--id",
-                package,
-                "--accept-package-agreements",
-                "--accept-source-agreements",
-            ])
+    let install_sh = dir.join("install.sh");
+    if install_sh.is_file() {
+        println!("运行安装脚本：{}", install_sh.display());
+        let status = Command::new("sh")
+            .arg(&install_sh)
+            .current_dir(&dir)
             .status()
-            .with_context(|| format!("执行 winget 安装 {} 失败", package))?;
-
+            .with_context(|| format!("执行 {} 失败", install_sh.display()))?;
         if !status.success() {
-            bail!("winget 安装 {} 失败（退出码 {:?}）", package, status.code());
+            bail!("安装脚本失败（退出码 {:?}）", status.code());
         }
+    } else {
+        println!("{name} 没有 install.sh，跳过安装");
     }
 
-    #[cfg(target_os = "linux")]
-    {
-        let status = Command::new("sudo")
-            .args(["apt", "install", "-y", package])
-            .status()
-            .with_context(|| format!("执行 apt 安装 {} 失败", package))?;
-
-        if !status.success() {
-            bail!("apt 安装 {} 失败（退出码 {:?}）", package, status.code());
-        }
-    }
+    // 3. 同步 [path] 配置
+    sync::sync_one(root, name, version_dir)?;
 
     Ok(())
 }
 
-/// 更新单个包。
-fn update_package(package: &str) -> Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        let status = Command::new("winget")
-            .args([
-                "upgrade",
-                "--id",
-                package,
-                "--accept-package-agreements",
-                "--accept-source-agreements",
-            ])
-            .status()
-            .with_context(|| format!("执行 winget 更新 {} 失败", package))?;
+/// 脚手架：创建 `<tool>/latest/` 及 info.toml、install.sh 模板。
+pub fn new(tool: &str) -> Result<()> {
+    let cfg = config::load()?;
+    let dir = cfg.dir.join(tool).join("latest");
 
-        if !status.success() {
-            bail!("winget 更新 {} 失败（退出码 {:?}）", package, status.code());
-        }
-    }
+    fs::create_dir_all(dir.join("conf")).with_context(|| format!("无法创建 {}", dir.display()))?;
+    fs::create_dir_all(dir.join("soft")).with_context(|| format!("无法创建 {}", dir.display()))?;
+    fs::write(dir.join("info.toml"), INFO_TEMPLATE)
+        .with_context(|| format!("无法写入 {}", dir.join("info.toml").display()))?;
+    fs::write(dir.join("install.sh"), INSTALL_TEMPLATE)
+        .with_context(|| format!("无法写入 {}", dir.join("install.sh").display()))?;
 
-    #[cfg(target_os = "linux")]
-    {
-        let status = Command::new("sudo")
-            .args(["apt", "upgrade", "-y", package])
-            .status()
-            .with_context(|| format!("执行 apt 更新 {} 失败", package))?;
-
-        if !status.success() {
-            bail!("apt 更新 {} 失败（退出码 {:?}）", package, status.code());
-        }
-    }
-
+    println!("已创建 {}", dir.display());
     Ok(())
-}
-
-/// once install：依赖解析 + 按序下载安装。
-pub fn install(programs: &[String]) -> Result<()> {
-    let root = get_root_path()?;
-
-    for program in programs {
-        let deps_map = build_deps_map(&root, program)?;
-        let order = resolve_dependencies(program, &deps_map)?;
-
-        println!("程序 {} 的安装顺序：{}", program, order.join(" -> "));
-
-        for name in &order {
-            let config = load_install_config(&root, name)?
-                .with_context(|| format!("{} 未配置安装信息", name))?;
-            println!("正在安装 {}（包：{}）", name, config.package);
-            download(&config.package)?;
-        }
-    }
-
-    Ok(())
-}
-
-/// once update：更新已安装程序。
-pub fn update(programs: &[String]) -> Result<()> {
-    let root = get_root_path()?;
-
-    for program in programs {
-        let config = load_install_config(&root, program)?
-            .with_context(|| format!("{} 未配置安装信息", program))?;
-        println!("正在更新 {}（包：{}）", program, config.package);
-        update_package(&config.package)?;
-    }
-
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn deps(entries: &[(&str, &[&str])]) -> HashMap<String, Vec<String>> {
-        entries
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.iter().map(|s| s.to_string()).collect()))
-            .collect()
-    }
-
-    fn to_strings(v: &[&str]) -> Vec<String> {
-        v.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn resolve_linear_dependencies() {
-        // a -> b -> c
-        let map = deps(&[("a", &["b"]), ("b", &["c"]), ("c", &[])]);
-        let order = resolve_dependencies("a", &map).unwrap();
-        assert_eq!(order, to_strings(&["c", "b", "a"]));
-    }
-
-    #[test]
-    fn resolve_tree_dependencies() {
-        // a -> b, c; b -> d
-        let map = deps(&[("a", &["b", "c"]), ("b", &["d"]), ("c", &[]), ("d", &[])]);
-        let order = resolve_dependencies("a", &map).unwrap();
-        assert_eq!(order.last().unwrap(), "a");
-        assert!(order.iter().position(|x| x == "d").unwrap() < order.iter().position(|x| x == "b").unwrap());
-        assert!(order.iter().position(|x| x == "b").unwrap() < order.iter().position(|x| x == "a").unwrap());
-        assert!(order.iter().position(|x| x == "c").unwrap() < order.iter().position(|x| x == "a").unwrap());
-    }
-
-    #[test]
-    fn resolve_no_dependencies() {
-        let map = deps(&[("a", &[])]);
-        let order = resolve_dependencies("a", &map).unwrap();
-        assert_eq!(order, to_strings(&["a"]));
-    }
-
-    #[test]
-    fn resolve_detects_cycle() {
-        // a -> b -> a
-        let map = deps(&[("a", &["b"]), ("b", &["a"])]);
-        let err = resolve_dependencies("a", &map).unwrap_err();
-        assert!(err.to_string().contains("循环依赖"));
-    }
 }
