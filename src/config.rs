@@ -37,11 +37,11 @@ impl ToolSpec {
 }
 
 /// 一个配置文件（`~/.once.toml` 或 `./once.toml`）的原始内容。
-#[derive(Debug, Deserialize, Default, Clone)]
+#[derive(Debug, Serialize, Deserialize, Default, Clone)]
 pub struct RawConfig {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<PathBuf>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<ToolSpec>>,
 }
 
@@ -133,6 +133,21 @@ pub fn init(dir_arg: Option<PathBuf>) -> Result<()> {
     }
 
     let path = global_path()?;
+    if path.exists() {
+        let existing = fs::read_to_string(&path)
+            .with_context(|| format!("无法读取 {}", path.display()))?;
+        println!("配置文件 {} 已存在，内容如下：", path.display());
+        println!("{}", existing);
+        print!("是否覆盖？(Y/N): ");
+        io::stdout().flush().context("刷新输出失败")?;
+        let mut input = String::new();
+        io::stdin().read_line(&mut input).context("读取输入失败")?;
+        let input = input.trim().to_lowercase();
+        if input != "y" && input != "yes" {
+            bail!("已取消，未覆盖文件");
+        }
+    }
+
     let doc = InitDoc {
         dir: dir.display().to_string(),
         tools: Vec::new(),
@@ -141,6 +156,75 @@ pub fn init(dir_arg: Option<PathBuf>) -> Result<()> {
     fs::write(&path, text).with_context(|| format!("无法写入 {}", path.display()))?;
     println!("已写入 {}", path.display());
     Ok(())
+}
+
+/// 管理目录下的工具名（不以 `.` 开头、且存在 `latest` 子目录的文件夹）。
+pub fn tool_names(dir: &Path) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir).with_context(|| format!("无法读取 {}", dir.display()))? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with('.') && entry.path().join("latest").is_dir() {
+                names.push(name);
+            }
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// 添加工具到配置文件并启用：项目根有 `./once.toml` 则加项目，否则加 `~/.once.toml`。
+pub fn add(tool: &str, version: Option<&str>) -> Result<()> {
+    if tool.starts_with('.') {
+        bail!("非法工具名：不能以 . 开头");
+    }
+
+    let cfg = load()?;
+
+    // 校验：工具必须是管理目录下的工具（不以 . 开头且存在 latest 子目录）
+    let names = tool_names(&cfg.dir)?;
+    if !names.iter().any(|n| n == tool) {
+        bail!(
+            "工具 {tool} 不存在于管理目录 {}（可用：{}）",
+            cfg.dir.display(),
+            names.join(", ")
+        );
+    }
+
+    // 确定目标配置文件：项目根有 once.toml 则加项目，否则加系统
+    let path = if Path::new("once.toml").exists() {
+        PathBuf::from("once.toml")
+    } else {
+        global_path()?
+    };
+
+    let raw = load_optional(&path)?;
+    let dir = raw.as_ref().and_then(|c| c.dir.clone());
+    let mut tools = raw.as_ref().and_then(|c| c.tools.clone()).unwrap_or_default();
+
+    add_tool(&mut tools, tool, version);
+
+    let out = RawConfig {
+        dir,
+        tools: Some(tools),
+    };
+    let text = toml::to_string_pretty(&out).context("序列化配置失败")?;
+    fs::write(&path, text).with_context(|| format!("无法写入 {}", path.display()))?;
+    println!("已添加并启用 {tool}（{}）", path.display());
+    Ok(())
+}
+
+fn add_tool(tools: &mut Vec<ToolSpec>, tool: &str, version: Option<&str>) {
+    tools.retain(|t| t.name() != tool);
+    let spec = match version {
+        Some(v) => ToolSpec::Named {
+            name: tool.to_string(),
+            version: Some(v.to_string()),
+        },
+        None => ToolSpec::Name(tool.to_string()),
+    };
+    tools.push(spec);
 }
 
 fn prompt_dir() -> Result<PathBuf> {
@@ -163,18 +247,10 @@ pub fn list() -> Result<()> {
     }
 
     let mut tools: Vec<(String, Vec<String>)> = Vec::new();
-    for entry in fs::read_dir(&cfg.dir)
-        .with_context(|| format!("无法读取 {}", cfg.dir.display()))?
-    {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-
+    for name in tool_names(&cfg.dir)? {
         let mut versions = Vec::new();
-        for v in fs::read_dir(entry.path())
-            .with_context(|| format!("无法读取 {}", entry.path().display()))?
+        for v in fs::read_dir(cfg.dir.join(&name))
+            .with_context(|| format!("无法读取 {}", cfg.dir.join(&name).display()))?
         {
             let v = v?;
             if v.file_type()?.is_dir() {
@@ -235,5 +311,20 @@ mod tests {
             tools: None,
         };
         assert!(merge(None, Some(p)).is_err());
+    }
+
+    #[test]
+    fn add_tool_appends_and_dedups() {
+        let mut tools = vec![ToolSpec::Name("a".into())];
+        add_tool(&mut tools, "b", None);
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[1].name(), "b");
+        assert_eq!(tools[1].version(), None);
+
+        // 重复添加同名工具：覆盖为带版本
+        add_tool(&mut tools, "a", Some("1.0.0"));
+        assert_eq!(tools.len(), 2);
+        let a = tools.iter().find(|t| t.name() == "a").unwrap();
+        assert_eq!(a.version(), Some("1.0.0"));
     }
 }

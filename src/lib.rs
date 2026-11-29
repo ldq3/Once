@@ -1,6 +1,7 @@
-pub mod alias;
 pub mod config;
 pub mod download;
+pub mod env;
+pub mod hook;
 pub mod info;
 pub mod install;
 pub mod resolve;
@@ -8,10 +9,7 @@ pub mod sync;
 pub mod update;
 pub mod version;
 
-use std::{
-    path::{Component, PathBuf},
-    env,
-};
+use std::path::{Component, PathBuf};
 use anyhow::{Context, Result};
 
 pub fn replace_home(path: PathBuf) -> Result<PathBuf> {
@@ -51,7 +49,7 @@ pub fn parse_env(path: PathBuf) -> Result<PathBuf> {
                 let component_str = component.to_str().context("路径包含非 UTF-8 字符")?;
 
                 if let Some(var_name) = component_str.strip_prefix('$') {
-                    let var_value = env::var(var_name)
+                    let var_value = std::env::var(var_name)
                         .with_context(|| format!("无法解析环境变量: ${}", var_name))?;
                     new_path.push(var_value);
                 } else if component_str.starts_with('%')
@@ -59,7 +57,7 @@ pub fn parse_env(path: PathBuf) -> Result<PathBuf> {
                     && component_str.len() > 2
                 {
                     let var_name = &component_str[1..component_str.len() - 1];
-                    let var_value = env::var(var_name)
+                    let var_value = std::env::var(var_name)
                         .with_context(|| format!("无法解析环境变量: %{}%", var_name))?;
                     new_path.push(var_value);
                 } else {
@@ -113,6 +111,21 @@ pub fn detect_platform(path: &str) -> Platform {
     Platform::Unix
 }
 
+/// 是否运行在 MSYS2/Cygwin 环境（通过 MSYSTEM 环境变量判断）。
+pub fn is_msys() -> bool {
+    std::env::var("MSYSTEM").is_ok()
+}
+
+/// 把 Windows 风格路径（`C:/...`）转成 MSYS2 POSIX 风格（`/c/...`）。
+pub fn to_msys_path(path: &str) -> String {
+    let p = path.replace('\\', "/");
+    if p.len() >= 2 && p.as_bytes()[1] == b':' {
+        format!("/{}{}", &p[..1].to_lowercase(), &p[2..])
+    } else {
+        p
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -135,14 +148,14 @@ mod tests {
     #[test]
     fn parse_env_expands_dollar_var() {
         let result = parse_env(PathBuf::from("$USERPROFILE")).unwrap();
-        let expected = PathBuf::from(env::var("USERPROFILE").unwrap());
+        let expected = PathBuf::from(std::env::var("USERPROFILE").unwrap());
         assert_eq!(result, expected);
     }
 
     #[test]
     fn parse_env_expands_percent_var() {
         let result = parse_env(PathBuf::from("%USERPROFILE%")).unwrap();
-        let expected = PathBuf::from(env::var("USERPROFILE").unwrap());
+        let expected = PathBuf::from(std::env::var("USERPROFILE").unwrap());
         assert_eq!(result, expected);
     }
 
@@ -167,5 +180,16 @@ mod tests {
     #[test]
     fn detect_platform_windows_unc() {
         assert_eq!(detect_platform("\\\\server\\share"), Platform::Windows);
+    }
+
+    #[test]
+    fn to_msys_path_converts_drive() {
+        assert_eq!(to_msys_path("C:/Users/x"), "/c/Users/x");
+        assert_eq!(to_msys_path("D:\\foo\\bar"), "/d/foo/bar");
+    }
+
+    #[test]
+    fn to_msys_path_passes_through_posix() {
+        assert_eq!(to_msys_path("/usr/bin"), "/usr/bin");
     }
 }

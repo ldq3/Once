@@ -1,5 +1,5 @@
 {
-  "require": { "next": 9, "recycle": [] },
+  "require": { "next": 10, "recycle": [] },
   "issue":   { "next": 1, "recycle": [] },
   "feature": { "next": 5, "recycle": [] },
   "test":    { "next": 3, "recycle": [] }

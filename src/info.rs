@@ -14,12 +14,14 @@ pub struct Info {
     pub dependence: Vec<Dependency>,
     /// 配置仓库地址；`once` 用 git 拉取到 `conf/`。
     pub remote: Option<String>,
-    /// 相对 `soft/` 的可执行路径，用于生成命令别名。
-    #[serde(default)]
-    pub bin: Vec<String>,
+    /// 相对 `soft/` 的目录，会被加入 PATH（如 `"bin"` 表示 `soft/bin`）。
+    pub bin_dir: Option<String>,
     /// `[path]` 段：conf 文件名 -> 同步目标。
     #[serde(default)]
     pub path: BTreeMap<String, PathTarget>,
+    /// `[env]` 段：环境变量名 -> 值（支持 `$SOFT` 占位符）。
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -82,30 +84,38 @@ dependence = [
     { name = "git", version = "1.0.0" }
 ]
 remote = "https://github.com/"
-bin = [ "path1/bin1", "path2\\bin2" ]
+bin_dir = "bin"
 
 [path]
 conf1 = "/link1"
 conf2 = { path = "C:\\link1", type = "copy" }
 conf3 = [ "/unix", "C:\\win" ]
+
+[env]
+RUSTUP_HOME = "$SOFT/.rustup"
+CARGO_HOME = "$SOFT/.cargo"
 "#;
         let info: Info = toml::from_str(text).unwrap();
         assert_eq!(info.dependence.len(), 1);
         assert_eq!(info.dependence[0].name, "git");
         assert_eq!(info.dependence[0].version.as_deref(), Some("1.0.0"));
         assert_eq!(info.remote.as_deref(), Some("https://github.com/"));
-        assert_eq!(info.bin, vec!["path1/bin1", "path2\\bin2"]);
+        assert_eq!(info.bin_dir.as_deref(), Some("bin"));
         assert_eq!(info.path.len(), 3);
         assert!(matches!(info.path["conf1"], PathTarget::Str(_)));
         assert!(matches!(info.path["conf2"], PathTarget::Table(_)));
         assert!(matches!(info.path["conf3"], PathTarget::Array(_)));
+        assert_eq!(info.env.len(), 2);
+        assert_eq!(info.env["RUSTUP_HOME"], "$SOFT/.rustup");
+        assert_eq!(info.env["CARGO_HOME"], "$SOFT/.cargo");
     }
 
     #[test]
     fn parse_minimal_info() {
         let info: Info = toml::from_str("remote = \"x\"\n").unwrap();
         assert!(info.dependence.is_empty());
-        assert!(info.bin.is_empty());
+        assert!(info.bin_dir.is_none());
         assert!(info.path.is_empty());
+        assert!(info.env.is_empty());
     }
 }
