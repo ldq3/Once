@@ -1,10 +1,9 @@
-# 版本 0.2.0 变更报告
+# 版本 0.3.0 变更报告
 
-- 版本号：0.2.0
+- 版本号：0.3.0
 - 本版本范围：
-  - 需求：R001（支持依赖解析）、R002（支持下载）、R003（支持更新）
-  - 问题修正：I001（错误处理与 unlink 目录符号链接缺陷）
-- 涉及特性：F001
-- 涉及模块：install、local、lib
-- 实现总结：新增 `src/install.rs` 模块，实现依赖解析（DFS 拓扑排序 + 循环检测）、包管理器下载/更新（Windows winget / Linux apt）；新增 `once update` 子命令；`once.toml` 模板增加 `[<os>.install]` 段示例。
-- 测试结果：依赖解析 4 项单元测试全部通过；`cargo build` 无警告。
+  - 需求：R1（配置同步）、R2（跨平台识别）、R3（版本管理）、R4（依赖解析）、R5（自动下载与安装）、R6（命令别名）、R7（版本更新）、R8（工作目录覆盖）
+- 涉及特性：F1（数据模型）、F2（激活安装）、F3（配置同步与别名）、F4（版本更新）
+- 涉及模块：config、version、info、resolve、download、install、sync、alias、update
+- 实现总结：大幅重构。废弃旧的 `~/.config/once` 根路径 + 每程序 `once.toml` + winget/apt 模型，改为「管理目录 `<tool>/<version>/`（conf/soft/install.sh/info.toml）+ 全局 `~/.once.toml` + 项目 `./once.toml`」模型；新增 semver 版本匹配、版本化依赖解析、git 拉取配置到 conf/、install.sh 安装到 soft/、`[path]` link/copy 同步、`once alias` 动态别名、`once update` latest 归档。
+- 测试结果：43 个单元测试全部通过；list / install / sync / alias / update 冒烟测试通过。

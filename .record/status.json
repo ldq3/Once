@@ -1,6 +1,6 @@
 {
-  "require": { "next": 4, "recycle": [] },
-  "issue":   { "next": 2, "recycle": [] },
-  "feature": { "next": 2, "recycle": [] },
-  "test":    { "next": 2, "recycle": [] }
+  "require": { "next": 9, "recycle": [] },
+  "issue":   { "next": 1, "recycle": [] },
+  "feature": { "next": 5, "recycle": [] },
+  "test":    { "next": 3, "recycle": [] }
 }
