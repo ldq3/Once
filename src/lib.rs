@@ -1,12 +1,18 @@
+pub mod alias;
+pub mod config;
+pub mod download;
+pub mod info;
+pub mod install;
+pub mod resolve;
+pub mod sync;
+pub mod update;
+pub mod version;
+
 use std::{
-    path::{
-        Component,
-        PathBuf
-    },
+    path::{Component, PathBuf},
     env,
 };
 use anyhow::{Context, Result};
-use dirs;
 
 pub fn replace_home(path: PathBuf) -> Result<PathBuf> {
     let home_dir = dirs::home_dir().context("无法获取用户主目录")?;
@@ -70,6 +76,43 @@ pub fn parse_env(path: PathBuf) -> Result<PathBuf> {
     Ok(new_path)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    Windows,
+    Unix,
+}
+
+impl Platform {
+    /// 当前运行平台。
+    pub fn current() -> Self {
+        if cfg!(windows) {
+            Platform::Windows
+        } else {
+            Platform::Unix
+        }
+    }
+}
+
+/// 根据路径写法识别其适用的平台（用于 `[path]` 目标路径自动识别）。
+pub fn detect_platform(path: &str) -> Platform {
+    let b = path.as_bytes();
+
+    // Windows 盘符路径，如 C:\ 或 C:/
+    if b.len() >= 2 && b[1] == b':' {
+        return Platform::Windows;
+    }
+    // Windows UNC 路径，如 \\server\share 或 //server/share
+    if path.starts_with("\\\\") || path.starts_with("//") {
+        return Platform::Windows;
+    }
+    // Unix 绝对路径，如 /etc/foo
+    if path.starts_with('/') {
+        return Platform::Unix;
+    }
+    // 其余（相对路径等）默认按 Unix 处理
+    Platform::Unix
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -107,5 +150,22 @@ mod tests {
     fn parse_env_reports_missing_var() {
         let err = parse_env(PathBuf::from("$THIS_VAR_DOES_NOT_EXIST")).unwrap_err();
         assert!(err.to_string().contains("无法解析环境变量"));
+    }
+
+    #[test]
+    fn detect_platform_unix_path() {
+        assert_eq!(detect_platform("/etc/foo"), Platform::Unix);
+        assert_eq!(detect_platform("/"), Platform::Unix);
+    }
+
+    #[test]
+    fn detect_platform_windows_drive() {
+        assert_eq!(detect_platform("C:\\foo"), Platform::Windows);
+        assert_eq!(detect_platform("C:/foo"), Platform::Windows);
+    }
+
+    #[test]
+    fn detect_platform_windows_unc() {
+        assert_eq!(detect_platform("\\\\server\\share"), Platform::Windows);
     }
 }
