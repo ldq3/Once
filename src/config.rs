@@ -134,6 +134,18 @@ pub fn init(dir_arg: Option<PathBuf>) -> Result<()> {
 
     let path = global_path()?;
     if path.exists() {
+        // 已存在：对比 dir 是否相同，相同则无需修改（幂等）
+        if let Some(existing) = load_optional(&path)? {
+            if let Some(existing_dir) = existing.dir {
+                let existing_dir = crate::replace_home(existing_dir)?;
+                let existing_dir = crate::parse_env(existing_dir)?;
+                if existing_dir == dir {
+                    println!("{} 已存在且 dir 相同，无需修改", path.display());
+                    return Ok(());
+                }
+            }
+        }
+
         let existing = fs::read_to_string(&path)
             .with_context(|| format!("无法读取 {}", path.display()))?;
         println!("配置文件 {} 已存在，内容如下：", path.display());

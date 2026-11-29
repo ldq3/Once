@@ -1,4 +1,4 @@
-//! `[path]` 配置同步：把 `conf/` 下的配置 link/copy 到目标绝对路径，并按路径模式识别平台。
+//! `[conf]` 配置同步：把 `conf/` 下的配置 link/copy 到目标绝对路径，并按路径模式识别平台。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ enum SyncType {
     Copy,
 }
 
-/// 仅重新同步 `[path]` 配置。
+/// 仅重新同步 `[conf]` 配置。
 pub fn run(programs: &[String]) -> Result<()> {
     let cfg = config::load()?;
     let tools = cfg.active_tools(programs);
@@ -34,12 +34,12 @@ pub fn run(programs: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// 同步单个工具某个版本目录的 `[path]` 配置。
+/// 同步单个工具某个版本目录的 `[conf]` 配置。
 pub fn sync_one(root: &Path, name: &str, version_dir: &VersionDir) -> Result<()> {
     let dir = root.join(name).join(version_dir.dir_name());
     let info = Info::load_optional(&dir.join("info.toml"))?;
 
-    for (conf_name, target) in &info.path {
+    for (conf_name, target) in &info.conf {
         let source = dir.join("conf").join(conf_name);
         for (path, ty) in flatten_targets(target) {
             if detect_platform(&path) != Platform::current() {

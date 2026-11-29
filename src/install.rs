@@ -15,12 +15,14 @@ use crate::version::VersionDir;
 
 const INFO_TEMPLATE: &str = r#"dependence = []
 remote = "https://github.com/"
-bin = []
+bin_dir = []
 
-[path]
+[conf]
 "#;
 
 const INSTALL_TEMPLATE: &str = "#!/bin/sh\nset -e\n# 在此将工具安装到 soft/ 目录\n";
+
+const UNINSTALL_TEMPLATE: &str = "#!/bin/sh\nset -e\n# 在此卸载工具（清理 soft/ 下的安装内容）\n";
 
 /// 激活安装：解析依赖并逐项「拉配置 + 跑 install.sh + 同步」。
 pub fn run(programs: &[String]) -> Result<()> {
@@ -39,7 +41,7 @@ pub fn run(programs: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// 安装单个工具的某个版本目录：拉配置 + 跑 install.sh + 同步 [path]。
+/// 安装单个工具的某个版本目录：拉配置 + 跑 install.sh + 同步 [conf]。
 fn install_one(root: &Path, name: &str, version_dir: &VersionDir) -> Result<()> {
     let dir = root.join(name).join(version_dir.dir_name());
     let info = Info::load_optional(&dir.join("info.toml"))?;
@@ -72,13 +74,13 @@ fn install_one(root: &Path, name: &str, version_dir: &VersionDir) -> Result<()> 
         println!("{name} 没有 install.sh，跳过安装");
     }
 
-    // 3. 同步 [path] 配置
+    // 3. 同步 [conf] 配置
     sync::sync_one(root, name, version_dir)?;
 
     Ok(())
 }
 
-/// 脚手架：创建 `<tool>/latest/` 及 info.toml、install.sh 模板。
+/// 脚手架：创建 `<tool>/latest/` 及 info.toml、install.sh、uninstall.sh 模板。
 pub fn new(tool: &str) -> Result<()> {
     let cfg = config::load()?;
     let dir = cfg.dir.join(tool).join("latest");
@@ -89,6 +91,8 @@ pub fn new(tool: &str) -> Result<()> {
         .with_context(|| format!("无法写入 {}", dir.join("info.toml").display()))?;
     fs::write(dir.join("install.sh"), INSTALL_TEMPLATE)
         .with_context(|| format!("无法写入 {}", dir.join("install.sh").display()))?;
+    fs::write(dir.join("uninstall.sh"), UNINSTALL_TEMPLATE)
+        .with_context(|| format!("无法写入 {}", dir.join("uninstall.sh").display()))?;
 
     println!("已创建 {}", dir.display());
     Ok(())

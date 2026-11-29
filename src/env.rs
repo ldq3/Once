@@ -81,7 +81,7 @@ fn collect_bin_dir(
 ) -> Result<()> {
     let dir = root.join(name).join(version_dir.dir_name());
     let info = Info::load_optional(&dir.join("info.toml"))?;
-    if let Some(bin_dir) = &info.bin_dir {
+    for bin_dir in &info.bin_dir {
         if !bin_dir.is_empty() {
             let abs = dir
                 .join("soft")
@@ -106,7 +106,8 @@ fn collect_env(
     let info = Info::load_optional(&dir.join("info.toml"))?;
     let soft = dir.join("soft").to_string_lossy().replace('\\', "/");
     for (key, value) in &info.env {
-        envs.push((key.clone(), value.replace("$SOFT", &soft)));
+        // 变量名自动转大写
+        envs.push((key.to_uppercase(), value.replace("$SOFT", &soft)));
     }
     Ok(())
 }
