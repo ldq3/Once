@@ -54,6 +54,11 @@ echo "== env --paths =="
 echo "== enable (PATH + GIT_DEMO) =="
 "$ONCE" enable | grep -q 'GIT_DEMO=' && echo "  ok"
 
+echo "== enable --shell pwsh (Windows 路径，不转 MSYS) =="
+"$ONCE" enable --shell pwsh | grep -qF '$env:GIT_DEMO' \
+  && "$ONCE" enable --shell pwsh | grep -qF "$WIN_T/mgmt/git/latest/soft/bin" \
+  && echo "  ok"
+
 echo "== hook zsh =="
 "$ONCE" hook zsh | grep -q 'chpwd' && echo "  ok"
 

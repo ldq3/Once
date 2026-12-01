@@ -18,13 +18,15 @@ pub fn run(shell: Option<&str>, paths: bool) -> Result<()> {
         bail!("没有要加入 PATH 的工具：请在 once.toml 中配置 tools");
     }
     let shell = detect_shell(shell);
+    // pwsh/powershell 使用 Windows 路径，不转成 MSYS 的 /c/ 形式
+    let msys_path = crate::is_msys() && !is_pwsh(&shell);
 
     let mut dirs: Vec<String> = Vec::new();
     for tool in &cfg.tools {
         let order =
             resolve::resolve(&cfg.dir, tool.name(), tool.version(), &mut |t| resolve::confirm_stdin(t))?;
         for r in &order {
-            collect_bin_dir(&cfg.dir, &r.name, &r.version_dir, &mut dirs)?;
+            collect_bin_dir(&cfg.dir, &r.name, &r.version_dir, &mut dirs, msys_path)?;
         }
     }
 
@@ -51,6 +53,8 @@ pub fn enable(shell: Option<&str>) -> Result<()> {
         bail!("没有要启用的工具：请在 once.toml 中配置 tools");
     }
     let shell = detect_shell(shell);
+    // pwsh/powershell 使用 Windows 路径，不转成 MSYS 的 /c/ 形式
+    let msys_path = crate::is_msys() && !is_pwsh(&shell);
 
     let mut dirs: Vec<String> = Vec::new();
     let mut envs: Vec<(String, String)> = Vec::new();
@@ -58,7 +62,7 @@ pub fn enable(shell: Option<&str>) -> Result<()> {
         let order =
             resolve::resolve(&cfg.dir, tool.name(), tool.version(), &mut |t| resolve::confirm_stdin(t))?;
         for r in &order {
-            collect_bin_dir(&cfg.dir, &r.name, &r.version_dir, &mut dirs)?;
+            collect_bin_dir(&cfg.dir, &r.name, &r.version_dir, &mut dirs, msys_path)?;
             collect_env(&cfg.dir, &r.name, &r.version_dir, &mut envs)?;
         }
     }
@@ -78,6 +82,7 @@ fn collect_bin_dir(
     name: &str,
     version_dir: &VersionDir,
     dirs: &mut Vec<String>,
+    msys_path: bool,
 ) -> Result<()> {
     let dir = root.join(name).join(version_dir.dir_name());
     let info = Info::load_optional(&dir.join("info.toml"))?;
@@ -88,8 +93,8 @@ fn collect_bin_dir(
                 .join(bin_dir)
                 .to_string_lossy()
                 .replace('\\', "/");
-            // 在 MSYS2/Cygwin 下转成 POSIX 风格路径（/c/...），否则保持 Windows 风格
-            let abs = if crate::is_msys() { crate::to_msys_path(&abs) } else { abs };
+            // 在 MSYS2/Cygwin 下转成 POSIX 风格路径（/c/...）；pwsh/powershell 保持 Windows 风格
+            let abs = if msys_path { crate::to_msys_path(&abs) } else { abs };
             dirs.push(abs);
         }
     }
@@ -161,7 +166,7 @@ fn detect_shell(shell: Option<&str>) -> String {
     if let Some(s) = shell {
         return s.to_lowercase();
     }
-    std::env::var("SHELL")
+    if let Some(name) = std::env::var("SHELL")
         .ok()
         .and_then(|s| {
             Path::new(&s)
@@ -169,6 +174,16 @@ fn detect_shell(shell: Option<&str>) -> String {
                 .and_then(|n| n.to_str())
                 .map(|s| s.to_string())
         })
-        .unwrap_or_else(|| "bash".to_string())
-        .to_lowercase()
+    {
+        return name.to_lowercase();
+    }
+    // Windows PowerShell（powershell/pwsh）不设 SHELL，改用其特有变量识别
+    if std::env::var("PSModulePath").is_ok() || std::env::var("PSHOME").is_ok() {
+        return "pwsh".to_string();
+    }
+    "bash".to_string()
+}
+
+fn is_pwsh(shell: &str) -> bool {
+    matches!(shell, "powershell" | "pwsh")
 }
